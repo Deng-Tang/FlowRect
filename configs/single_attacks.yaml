@@ -1,0 +1,65 @@
+all_single:
+  attacks:
+    - rotation
+    - translation
+    - scale_pad
+    - scale_crop
+    - shear
+    - jpeg
+    - gaussian_noise
+    - median_filter
+    - dropout
+    - cropout
+    - brightness
+    - wave
+    - crop_resize
+    - radial
+    - elastic
+
+attacks:
+  rotation:
+    degrees: 30.0
+  translation:
+    x_pixels: 40.0
+    y_pixels: 40.0
+    black_border: right_bottom
+  scale_pad:
+    scale: 0.80
+  scale_crop:
+    scale: 1.25
+  shear:
+    shear_degree: 5.0
+  jpeg:
+    quality: 15
+  gaussian_noise:
+    sigma: 0.05
+  median_filter:
+    kernel_size: 11
+  dropout:
+    ratio: 0.30
+    fill: random
+  cropout:
+    keep_ratio: 0.30
+    fill: gray
+    position: center
+    aspect_ratio: 1.0
+  brightness:
+    factor: 6.0
+  wave:
+    strength: 0.50
+    max_amp_x: 0.26
+    max_amp_y: 0.20
+    max_frequency: 8.0
+    phase_abs_rad: 3.141592653589793
+  crop_resize:
+    strength: 0.50
+    max_crop_ratio: 0.30
+    position: random
+  radial:
+    strength: 1.0
+    max_radial_strength: 0.20
+    signed: true
+  elastic:
+    strength: 1.0
+    amplitude: 0.12
+    coarse_size: 12

@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+data/
+runs/
+/results/*
+!/results/single/
+/results/single/*
+!/results/single/.gitkeep
+*.pt
+*.pth
+*.ckpt
