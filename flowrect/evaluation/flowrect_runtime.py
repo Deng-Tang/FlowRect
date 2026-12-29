@@ -90,7 +90,7 @@ class FlowRectRuntime:
 
 
 def anchor_directory(
-    source_root, output_root, runtime, overwrite=False
+    source_root, output_root, runtime, overwrite=False, report_root=None
 ):
     source_root, output_root = Path(source_root), Path(output_root)
     if overwrite and output_root.exists():
@@ -116,9 +116,10 @@ def anchor_directory(
                 "ssim": _ssim(reference, anchored),
             }
         )
-    write_csv(output_root.parent / "anchor_quality.csv", quality_rows)
+    report_root = Path(report_root) if report_root is not None else output_root.parent
+    write_csv(report_root / "anchor_quality.csv", quality_rows)
     write_json(
-        output_root.parent / "anchor_quality_summary.json",
+        report_root / "anchor_quality_summary.json",
         {
             "num_images": len(quality_rows),
             "mean_psnr_db": (

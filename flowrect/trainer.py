@@ -281,7 +281,7 @@ def build_parser():
         description="Train the two-stage anchor and geometric rectifier."
     )
     parser.add_argument("--coco_dir", default="./data/coco/train2017")
-    parser.add_argument("--save_dir", default="./runs/flowrect")
+    parser.add_argument("--save_dir", default="./cpkt")
     parser.add_argument("--img_size", type=int, default=512)
     parser.add_argument("--max_images", type=int, default=0)
     parser.add_argument("--val_ratio", type=float, default=0.02)

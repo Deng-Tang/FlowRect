@@ -17,7 +17,7 @@ from .io_utils import (
     write_json,
     write_jsonl,
 )
-from .metrics import summarize_t2smark
+from .metrics import summarize_gs, summarize_t2smark
 from .single_attacks import run_single_attacks
 
 
@@ -41,7 +41,7 @@ def decode_attack_tree(
     )
     attack_names = list(attack_log["job_labels"])
     rows = []
-    for attack_name in tqdm(attack_names, desc="T2SMark decode"):
+    for attack_name in tqdm(attack_names, desc=f"{adapter.method} decode"):
         for payload in payload_records:
             sample_id = str(payload["sample_id"])
             image_path = attack_image_path(
@@ -65,7 +65,7 @@ def decode_attack_tree(
                 error = str(exception)
             rows.append(
                 {
-                    "method": "T2SMark",
+                    "method": adapter.method,
                     "attack": attack_name,
                     "sample_id": sample_id,
                     "payload_bits": 64,
@@ -75,24 +75,26 @@ def decode_attack_tree(
                     ),
                     "target_payload": payload["payload"],
                     "pred_payload": decoded["prediction"],
-                    "key_accuracy": decoded["key_accuracy"],
-                    "norm1_no_w": decoded["norm1_no_w"],
-                    "norm1_w": decoded["norm1_w"],
+                    "key_accuracy": decoded.get("key_accuracy", ""),
+                    "norm1_no_w": decoded.get("norm1_no_w", ""),
+                    "norm1_w": decoded.get("norm1_w", ""),
                     "image_path": (
                         image_path.relative_to(attacked_root).as_posix()
                     ),
                     "error": error,
                 }
             )
-    summaries = summarize_t2smark(rows, target_fpr=target_fpr)
+    summarize = summarize_gs if adapter.method == "GS" else summarize_t2smark
+    summaries = summarize(rows, target_fpr=target_fpr)
     write_csv(output_root / "decode_results.csv", rows)
     write_jsonl(output_root / "decode_results.jsonl", rows)
     write_csv(summary_path, summaries)
     write_json(
         output_root / "decode_summary.json",
         {
-            "method": "T2SMark",
+            "method": adapter.method,
             "detection_protocol": (
+                "binomial tail on matching bits" if adapter.method == "GS" else
                 "first-stage projection L1 ROC; last point with "
                 "empirical FPR strictly below target"
             ),
@@ -114,17 +116,22 @@ def run_evaluation(
     seed=404,
     target_fpr=1e-6,
     overwrite=False,
+    image_root=None,
 ):
     dataset_root, output_root = Path(dataset_root), Path(output_root)
+    image_root = Path(image_root) if image_root is not None else output_root
     payload_records = read_jsonl(dataset_root / "payloads.jsonl")
+    required = "gs_key" if adapter.method == "GS" else "master_key"
+    if not payload_records or any(required not in row for row in payload_records):
+        raise ValueError(f"Expected a {adapter.method} dataset at {dataset_root}")
     watermarked_root = dataset_root / "watermarked"
     if not watermarked_root.is_dir():
         raise FileNotFoundError(watermarked_root)
     selected = tuple(method.strip() for method in methods)
 
     if "direct" in selected:
-        root = output_root / "T2SMark"
-        attacks = root / "attacks"
+        root = output_root / adapter.method
+        attacks = image_root / root.name / "attacks"
         run_single_attacks(
             watermarked_root,
             attacks,
@@ -147,15 +154,16 @@ def run_evaluation(
             raise ValueError(
                 "--checkpoint is required when evaluating flowrect"
             )
-        root = output_root / "T2SMark_plus_FlowRect"
+        root = output_root / f"{adapter.method}_plus_FlowRect"
         runtime = FlowRectRuntime(checkpoint_path, device=device)
         anchored = anchor_directory(
             watermarked_root,
-            root / "anchored",
+            image_root / root.name / "anchored",
             runtime,
+            report_root=root,
             overwrite=overwrite,
         )
-        attacks = root / "attacks"
+        attacks = image_root / root.name / "attacks"
         run_single_attacks(
             anchored,
             attacks,
@@ -166,7 +174,7 @@ def run_evaluation(
         )
         corrected = correct_attack_tree(
             attacks,
-            root / "corrected_attacks",
+            image_root / root.name / "corrected_attacks",
             runtime,
             overwrite=overwrite,
         )
@@ -180,7 +188,7 @@ def run_evaluation(
         )
 
     write_json(
-        output_root / "evaluation_manifest.json",
+        output_root / ("gs_evaluation_manifest.json" if adapter.method == "GS" else "evaluation_manifest.json"),
         {
             "methods": list(selected),
             "num_samples": len(payload_records),

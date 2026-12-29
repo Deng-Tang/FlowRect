@@ -2,7 +2,20 @@
 
 Official implementation of **FlowRect: Dense Flow Rectification for Geometrically Robust Inversion-Based Generative Image Watermarking**.
 
-This repository provides two-stage FlowRect training and fixed-strength single-attack evaluation of T2SMark with and without FlowRect on SD 2.1.
+This repository provides two-stage FlowRect training and fixed-strength single-attack evaluation of T2SMark and Gaussian Shading (GS) with and without FlowRect on SD 2.1.
+
+## Directory layout
+
+| Directory | Contents |
+| --- | --- |
+| [scripts/](scripts/) | Train FlowRect, generate images and run evaluations |
+| [flowrect/](flowrect/) | FlowRect models, training and evaluation logic |
+| [watermarks/](watermarks/) | T2SMark, Gaussian Shading and shared SD 2.1 utilities |
+| [configs/](configs/) | Evaluation prompts and attack settings |
+| [data/](data/) | COCO images in `coco/train2017/` |
+| [models/](models/) | SD 2.1 in `sd21/` and SD 3.5 storage in `sd35/` |
+| [cpkt/](cpkt/) | FlowRect weights, training logs and previews |
+| [evaluation/](evaluation/) | Generated and intermediate images in `images/`, metrics in `reports/` |
 
 ## Environment
 
@@ -17,6 +30,11 @@ conda activate flowrect
 ## Data formats
 
 ### Training images
+
+Extract the [COCO 2017 training images](https://cocodataset.org/#download) into
+[`data/coco/train2017/`](data/README.md). Training saves checkpoints under
+[cpkt/](cpkt/README.md). Evaluation also accepts the previous
+`./runs/flowrect/latest.pt` location if `./cpkt/latest.pt` is absent.
 
 `--coco_dir` may point to any directory tree containing common image formats.
 The loader recursively enumerates and resizes images to 512 by 512.
@@ -40,25 +58,22 @@ payload is supplied, a deterministic 64-bit payload is generated from
 Run these commands from the repository root. Set `--coco_dir` if your training images are outside `./data/coco/train2017`.
 
 ```bash
-python scripts/train_flowrect.py \
-  --coco_dir COCO_TRAIN2017_DIR \
-  --amp
+python scripts/train_flowrect.py --amp
 ```
 
-Training output appears in the terminal and is appended to `log/train.log` under `--save_dir` (default: `./runs/flowrect/log/train.log`).
+Training logs appear in the terminal and in `cpkt/log/train.log`. Use `--save_dir` to change the training output directory.
 
-Training runs for 4 base epochs and 36 strong-attack epochs. Use the resulting `latest.pt` for evaluation or resume training with:
+Training runs for 4 base epochs and 36 strong-attack epochs. Each epoch updates `cpkt/latest.pt`. To resume an interrupted run, use the following command.
 
 ```bash
-python scripts/train_flowrect.py \
-  --coco_dir COCO_TRAIN2017_DIR \
-  --resume ./runs/flowrect/latest.pt \
-  --amp
+python scripts/train_flowrect.py --amp --resume cpkt/latest.pt
 ```
 
 ## SD 2.1 model setup
 
 The 500-image SD 2.1 evaluation used [Manojb/stable-diffusion-2-1-base](https://huggingface.co/Manojb/stable-diffusion-2-1-base).
+
+The scripts automatically select `models/sd21/` if it contains `model_index.json`. An explicit `--model` takes precedence. SD 3.5 generation and evaluation are not included.
 
 **Online loading.** The generation and evaluation commands below download and cache the model on first use.
 
@@ -71,7 +86,7 @@ from huggingface_hub import snapshot_download
 snapshot_download(
     repo_id="Manojb/stable-diffusion-2-1-base",
     revision="0094d483a120f3f33dafbd187ea4aa60d10de75c",
-    local_dir="./models/sd21-base",
+    local_dir="./models/sd21",
     local_dir_use_symlinks=False,
     allow_patterns=[
         "model_index.json", "feature_extractor/*.json", "scheduler/*.json",
@@ -83,39 +98,77 @@ snapshot_download(
 PY
 ```
 
-Copy the complete `sd21-base` directory to the offline machine. Add `--model ./models/sd21-base --local_files_only` to both generation and evaluation commands below. Adjust the path if needed. It should point to the directory containing `model_index.json`.
+For offline use, copy the snapshot to `models/sd21/` and append `--local_files_only` to each generation and evaluation command.
 
-## T2SMark generation
+## Generate and evaluate
+
+Run either pair of commands from the repository root on a CUDA machine.
+Both methods use the 500 prompts in `configs/prompts.jsonl` and seed 404.
+
+Each evaluation command runs two experiments by default (`--methods direct,flowrect`)
+for the selected watermarking method (T2SMark by default, or Gaussian Shading with `--watermark gs`).
+
+- **Base method (`direct`)**. The evaluator attacks the original watermarked images and sends them directly to the selected method’s extractor. It skips both anchor injection and geometric rectification.
+- **Base method with FlowRect (`flowrect`)**. The evaluator loads `cpkt/latest.pt`, injects anchors before applying attacks, and rectifies geometrically distorted images before extraction.
+
+### T2SMark
 
 ```bash
 python scripts/generate_t2smark.py
+python scripts/evaluate_single_attacks.py
 ```
 
-Generation uses `configs/prompts.jsonl` and saves to `./data/t2smark` by default.
+Generation uses `configs/prompts.jsonl` and saves to `./evaluation/images/t2smark` by default.
 
 ```text
-data/t2smark/
+evaluation/images/t2smark/
 ├── generation_manifest.json
 ├── payloads.jsonl
 └── watermarked/
 ```
 
-## Single-attack evaluation
+### Gaussian Shading
 
 ```bash
-python scripts/evaluate_single_attacks.py
+python scripts/generate_gs.py
+python scripts/evaluate_single_attacks.py --watermark gs
 ```
 
-By default, evaluation reads `./data/t2smark` and `./runs/flowrect/latest.pt` and writes to `./results/single`. Use `--dataset`, `--checkpoint`, or `--output` to override those paths.
+GS uses the adaptive 64-bit layout with 4 x 4 cells, 50 generation and
+inversion steps, and generation guidance 7.5. It stores images and keys in
+`evaluation/images/gs/`. The decoder votes within each cell and then across 16 tiles.
+Detection uses a binomial threshold (51 matching bits at the default target FPR).
+Results go to `evaluation/reports/single/GS/` and `evaluation/reports/single/GS_plus_FlowRect/`.
+Use the pinned environment for reproducibility. Initial noise may vary across
+PyTorch versions and CPU platforms.
 
-Evaluate T2SMark alone by using `--methods direct` and omitting
-`--checkpoint`.
+### Evaluate only the base method
+
+After generating the corresponding dataset, run one of the commands below
+to evaluate T2SMark or Gaussian Shading alone under the same attacks.
+These commands still require SD 2.1 and the generated images and payloads,
+but you can skip FlowRect training and omit the FlowRect checkpoint.
+
+```bash
+# T2SMark only
+python scripts/evaluate_single_attacks.py --methods direct
+
+# Gaussian Shading only
+python scripts/evaluate_single_attacks.py --watermark gs --methods direct
+```
+
+### Single-attack reports
+
+Evaluation writes reports to `evaluation/reports/single/`. Use `--dataset` or `--checkpoint` to override the inputs.
+
+Intermediate images go to `evaluation/images/single/`. With an explicit `--output`, images and reports share that directory unless you set `--image_output` separately.
+
+Open `decode_summary.csv` in `decode/` for the base method or `decode_after_correction/` for FlowRect.
 
 Each method reports per-image scores in `decode_results.csv` and per-attack bit accuracy and TPR in `decode_summary.csv` and `decode_summary.json`. FlowRect also reports PSNR and SSIM in `anchor_quality.csv` and `anchor_quality_summary.json`.
 
-FlowRect corrects only geometric attacks. Unattacked and non-geometrically distorted images go directly to extraction after anchoring.
-
-Attack strengths are listed in `configs/single_attacks.yaml`.
+Evaluation includes Identity and the 15 attacks in [evaluation_attacks.yaml](configs/evaluation_attacks.yaml).
+FlowRect corrects the nine geometric attacks.
 
 ## License
 
@@ -126,7 +179,7 @@ FlowRect is licensed under Apache 2.0. See [LICENSE](LICENSE). External dependen
 <details>
 <summary>Third-party notices and T2SMark license</summary>
 
-`src/flowrect/evaluation/t2smark.py` contains an adapted, device-parameterized
+`watermarks/t2smark.py` contains an adapted, device-parameterized
 implementation of the released T2SMark keyed latent code and inversion
 procedure. The released implementation is provided under the Apache License,
 Version 2.0. The full license text is included below.

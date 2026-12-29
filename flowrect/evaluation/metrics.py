@@ -85,3 +85,28 @@ def summarize_t2smark(rows, target_fpr=1e-6):
             }
         )
     return sorted(summaries, key=lambda row: row["attack"])
+
+
+def summarize_gs(rows, target_fpr=1e-6):
+    """Use the smallest matching-bit count meeting the fair-bit tail bound."""
+    if not 0 < target_fpr < 1:
+        raise ValueError("target_fpr must be between 0 and 1")
+    threshold = next(
+        k for k in range(66)
+        if sum(math.comb(64, i) for i in range(k, 65)) / 2**64 <= target_fpr
+    )
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row["attack"]].append(row)
+    summaries = []
+    for attack, group in sorted(grouped.items()):
+        valid = [row for row in group if not row["error"]]
+        hits = sum(row["correct_bits"] >= threshold for row in valid)
+        summaries.append({
+            "attack": attack, "num_images": len(valid), "payload_bits": 64,
+            "mean_bit_accuracy": fmean(row["bit_accuracy"] for row in valid) if valid else "",
+            "target_fpr": target_fpr, "threshold_bits": threshold,
+            "TPR": hits / len(valid) if valid else "",
+            "FNR": 1 - hits / len(valid) if valid else "",
+        })
+    return summaries
