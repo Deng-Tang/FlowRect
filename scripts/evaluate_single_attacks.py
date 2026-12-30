@@ -7,8 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from flowrect.evaluation.evaluator import run_evaluation
-from watermarks.sd21 import DEFAULT_SD21_MODEL
-from watermarks.t2smark import T2SMarkAdapter
+from watermarks.generation import original_dataset_dir, select_adapter
 
 
 def parse_args():
@@ -17,13 +16,13 @@ def parse_args():
     )
     parser.add_argument(
         "--dataset", default=None,
-        help="Generated images and payloads (default: evaluation/images/t2smark or evaluation/images/gs).",
+        help="Override the generated dataset directory.",
     )
     parser.add_argument(
-        "--output", help="Report directory (default: evaluation/reports/single)."
+        "--output", help="Override the report directory."
     )
     parser.add_argument(
-        "--image_output", help="Intermediate images (default: evaluation/images/single)."
+        "--image_output", help="Override the intermediate image directory."
     )
     parser.add_argument(
         "--methods",
@@ -36,8 +35,7 @@ def parse_args():
     )
     parser.add_argument(
         "--model",
-        default=DEFAULT_SD21_MODEL,
-        help="Hugging Face model ID or local directory (default: %(default)s).",
+        help="Hugging Face model ID or local directory.",
     )
     parser.add_argument("--attack_config", default=None)
     parser.add_argument("--device", default="cuda")
@@ -46,19 +44,14 @@ def parse_args():
     parser.add_argument("--local_files_only", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--watermark", choices=["t2smark", "gs"], default="t2smark")
+    parser.add_argument("--sd", choices=["sd21", "sd35"], default="sd21")
     args = parser.parse_args()
     if args.dataset is None:
-        args.dataset = f"./evaluation/images/{args.watermark}"
-        for folder in ("evaluation_images", "data"):
-            legacy = f"./{folder}/{args.watermark}"
-            if (Path(args.dataset) / "payloads.jsonl").is_file():
-                break
-            if (Path(legacy) / "payloads.jsonl").is_file():
-                args.dataset = legacy
+        args.dataset = original_dataset_dir(args.sd, args.watermark)
     if args.output is None:
-        args.output = "./evaluation/reports/single"
+        args.output = "./evaluation/reports"
         if args.image_output is None:
-            args.image_output = "./evaluation/images/single"
+            args.image_output = "./evaluation/images/attacked_and_corrected_images"
     return args
 
 
@@ -73,23 +66,15 @@ def main():
     attack_config = (
         Path(args.attack_config)
         if args.attack_config
-        else ROOT / "configs" / "evaluation_attacks.yaml"
+        else Path("configs") / "evaluation_attacks.yaml"
     )
     checkpoint = args.checkpoint
     if "flowrect" in methods and checkpoint is None:
         checkpoint = "./cpkt/latest.pt"
-        legacy = "./runs/flowrect/latest.pt"
-        if not Path(checkpoint).exists() and Path(legacy).is_file():
-            checkpoint = legacy
-            print(f"Using legacy checkpoint {checkpoint}")
 
-    adapter_class = T2SMarkAdapter
-    if args.watermark == "gs":
-        from watermarks.gaussian_shading import GaussianShadingAdapter
-
-        adapter_class = GaussianShadingAdapter
+    adapter_class, default_model = select_adapter(args.sd, args.watermark)
     adapter = adapter_class(
-        args.model,
+        args.model or default_model,
         device=args.device,
         local_files_only=args.local_files_only,
     )

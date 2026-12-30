@@ -1,7 +1,10 @@
 import argparse
+import shutil
+import tempfile
 from collections import Counter
 from pathlib import Path
 
+from PIL import Image
 import torch
 import torch.nn.functional as F
 import torch.optim as optim
@@ -15,6 +18,7 @@ from .models import (
     ContentAdaptiveEncoder,
     warp_with_flow,
 )
+from .preview import label_preview
 from .training_attacks import apply_training_attack, stage_for_epoch
 
 
@@ -68,12 +72,68 @@ def save_visual(
         ],
         dim=0,
     )
-    utils.save_image(
-        grid, save_dir / "vis" / f"step_{step:06d}.png", nrow=count
-    )
+    tiles = utils.make_grid(grid, nrow=count, padding=2)
+    pixels = tiles.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0)
+    preview = label_preview(Image.fromarray(pixels.to("cpu", torch.uint8).numpy()))
+    preview.save(save_dir / "vis" / f"step_{step:06d}.png")
 
 
-def train(args):
+def save_checkpoint(checkpoint, save_dir):
+    """Publish two independent files without truncating an existing checkpoint."""
+    epochs = save_dir / "epochs"
+    epochs.mkdir(parents=True, exist_ok=True)
+    archive = epochs / f"epoch_{checkpoint['epoch']:03d}.pt"
+    with tempfile.TemporaryDirectory(dir=save_dir) as staging:
+        staged_epoch = Path(staging) / archive.name
+        staged_latest = Path(staging) / "latest.pt"
+        torch.save(checkpoint, staged_epoch)
+        shutil.copyfile(staged_epoch, staged_latest)
+        staged_epoch.replace(archive)
+        staged_latest.replace(save_dir / "latest.pt")
+
+
+def checkpoint_args(args):
+    """Keep local paths portable and omit locations outside the project."""
+    settings = vars(args).copy()
+    settings.pop("_explicit", None)
+    for key in ("coco_dir", "save_dir", "resume"):
+        if not settings.get(key):
+            continue
+        try:
+            relative = Path(settings[key]).resolve().relative_to(Path.cwd().resolve())
+        except (ValueError, OSError, RuntimeError):
+            settings.pop(key)
+        else:
+            settings[key] = relative.as_posix()
+    return settings
+
+
+def _resume_settings(args, checkpoint):
+    # Keep paths and runtime options local. Explicit CLI values always win.
+    local = {"coco_dir", "save_dir", "resume", "cpu", "num_workers",
+             "log_every", "vis_every", "eval_every", "val_batches", "_explicit"}
+    explicit = getattr(args, "_explicit", set())
+    saved = dict(checkpoint.get("args") or {})
+    groups = (checkpoint.get("optimizer") or {}).get("param_groups", [])
+    if groups:
+        # Restore optimizer hyperparameters from the saved state.
+        for key in ("lr", "weight_decay"):
+            if key in groups[0]:
+                saved[key] = groups[0][key]
+    for key in vars(args).keys() - local - explicit:
+        if key in saved:
+            setattr(args, key, saved[key])
+    if args.max_images == 0:
+        args.max_images = None
+
+
+def train(args, report=print):
+    if args.resume:
+        checkpoint_path = Path(args.resume)
+        if not checkpoint_path.is_file():
+            raise FileNotFoundError(f"Resume checkpoint not found: {checkpoint_path}")
+        checkpoint = torch.load(checkpoint_path, map_location="cpu")
+        _resume_settings(args, checkpoint)
     torch.backends.cudnn.benchmark = True
     device = torch.device(
         "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
@@ -90,6 +150,11 @@ def train(args):
     training_length = len(dataset) - validation_length
     if training_length < 1:
         raise RuntimeError("Dataset is too small for a train/validation split.")
+    if training_length < args.batch_size:
+        raise ValueError(
+            f"Only {training_length} training images after validation split. "
+            f"Reduce --batch_size to {training_length} or less to avoid zero training steps."
+        )
     training_set, validation_set = random_split(
         dataset,
         [training_length, validation_length],
@@ -126,17 +191,13 @@ def train(args):
     global_step, start_epoch, best_validation = 0, 1, float("inf")
     attack_counts = Counter()
     if args.resume:
-        checkpoint_path = Path(args.resume)
-        if not checkpoint_path.is_file():
-            raise FileNotFoundError(
-                f"Resume checkpoint not found: {checkpoint_path}"
-            )
-        checkpoint = torch.load(checkpoint_path, map_location=device)
         encoder.load_state_dict(checkpoint["encoder"])
         decoder.load_state_dict(checkpoint["decoder"])
         if "optimizer" in checkpoint:
             optimizer.load_state_dict(checkpoint["optimizer"])
-        if "scaler" in checkpoint:
+            for group in optimizer.param_groups:
+                group.update(lr=args.lr, weight_decay=args.weight_decay)
+        if checkpoint.get("scaler"):
             scaler.load_state_dict(checkpoint["scaler"])
         global_step = int(checkpoint.get("global_step", 0))
         best_validation = float(
@@ -145,21 +206,22 @@ def train(args):
         attack_counts.update(checkpoint.get("attack_counts", {}))
         start_epoch = int(checkpoint["epoch"]) + 1
         if start_epoch > total_epochs:
-            print("Checkpoint already reached the requested epoch count.")
+            report("Checkpoint already reached the requested epoch count.")
             return
 
-    print(f"device={device}")
-    print(
+    report(f"device={device}")
+    report(
         f"train_images={len(training_set)} val_images={len(validation_set)}"
     )
-    print(f"output={save_dir.resolve()}")
+    settings = checkpoint_args(args)
+    report(f"output={settings.get('save_dir', '[external]')}")
     for epoch in range(start_epoch, total_epochs + 1):
         encoder.train()
         decoder.train()
         epoch_stage, epoch_strength, epoch_compound = stage_for_epoch(
             epoch, args
         )
-        print(
+        report(
             f"[epoch] {epoch:03d}/{total_epochs:03d} "
             f"stage={epoch_stage} strength={epoch_strength:.3f} "
             f"compound_prob={epoch_compound:.2f}"
@@ -211,7 +273,7 @@ def train(args):
                     f"{name}:{count}"
                     for name, count in attack_counts.most_common(3)
                 )
-                print(
+                report(
                     f"epoch={epoch:03d} step={global_step:07d} "
                     f"stage={stage_name} strength={attack_strength:.3f} "
                     f"compound={compound_probability:.2f} "
@@ -245,7 +307,9 @@ def train(args):
                     device,
                     epoch,
                 )
-                print(
+                encoder.train()
+                decoder.train()
+                report(
                     f"[validation] step={global_step:07d} "
                     f"align={validation['align']:.6f} "
                     f"psnr={validation['psnr']:.2f} "
@@ -265,15 +329,15 @@ def train(args):
             "decoder": decoder.state_dict(),
             "optimizer": optimizer.state_dict(),
             "scaler": scaler.state_dict(),
-            "args": vars(args),
+            "args": settings,
             "stage": epoch_stage,
             "attack_strength": epoch_strength,
             "compound_prob": epoch_compound,
             "best_val": best_validation,
             "attack_counts": dict(attack_counts),
         }
-        torch.save(checkpoint, save_dir / "latest.pt")
-    print("Training finished.")
+        save_checkpoint(checkpoint, save_dir)
+    report("Training finished.")
 
 
 def build_parser():
@@ -316,7 +380,14 @@ def build_parser():
 
 
 def parse_args(argv=None):
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.resume:
+        # Distinguish omitted options from explicit overrides equal to defaults.
+        omitted = object()
+        parser.set_defaults(**dict.fromkeys(vars(args), omitted))
+        provided = vars(parser.parse_args(argv))
+        args._explicit = {key for key, value in provided.items() if value is not omitted}
     if args.max_images == 0:
         args.max_images = None
     return args

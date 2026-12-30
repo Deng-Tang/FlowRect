@@ -1,10 +1,38 @@
 import csv
 import json
+import os
+import traceback
 from pathlib import Path
 
 import numpy as np
 import torch
 from PIL import Image, ImageOps
+
+
+def report_error(exception):
+    """Print full diagnostics to stderr and keep only the error type in reports."""
+    traceback.print_exception(type(exception), exception, exception.__traceback__)
+    return type(exception).__name__
+
+
+def dataset_name(backbone, watermark):
+    return f"{backbone.upper()}_{watermark.lower()}"
+
+
+def validated_sample_ids(records):
+    """Resolve prompt defaults before writing any files or counting samples."""
+    ids, seen = [], set()
+    for position, row in enumerate(records):
+        index = int(row.get("sample_index", position))
+        sample_id = str(row.get("sample_id", f"{index:05d}"))
+        if not sample_id or Path(sample_id).name != sample_id or sample_id == "..":
+            raise ValueError(f"Invalid sample_id at row {position + 1}")
+        key = os.path.normcase(sample_id)
+        if key in seen:
+            raise ValueError(f"Duplicate sample_id {sample_id!r} at row {position + 1}")
+        seen.add(key)
+        ids.append(sample_id)
+    return ids
 
 
 def read_jsonl(path):

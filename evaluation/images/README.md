@@ -1,10 +1,8 @@
 # Evaluation images
 
-Run either command from the repository root to generate the corresponding dataset.
+[Generate and evaluate images](../../README.md#generate-and-evaluate-with-flowrect) from the repository root.
 
-```bash
-python scripts/generate_t2smark.py
-python scripts/generate_gs.py
-```
+Both directories use `SD21_gs/`, `SD21_t2smark/`, `SD35_gs/` and `SD35_t2smark/`.
 
-Generation writes original watermarked images and payloads under `gs/` and `t2smark/`. Single-attack evaluation writes intermediate images under `single/`.
+- `original_images/` stores the original watermarked images and payloads.
+- `attacked_and_corrected_images/` stores anchored images, attacked images and the nine geometric corrections under `anchored/`, `attacks/` and `corrected_attacks/`, respectively.

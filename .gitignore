@@ -6,11 +6,11 @@ __pycache__/
 !/data/README.md
 /cpkt/*
 !/cpkt/README.md
-/models/*
-!/models/sd21/
-!/models/sd35/
-/models/*/*
-!/models/*/README.md
+/sd_models/*
+!/sd_models/sd21/
+!/sd_models/sd35/
+/sd_models/*/*
+!/sd_models/*/README.md
 /evaluation/images/*
 !/evaluation/images/README.md
 /evaluation/reports/*
@@ -22,3 +22,12 @@ runs/
 *.pt
 *.pth
 *.ckpt
+
+# Local credentials and logs
+.env
+.env.*
+*.pem
+*.key
+*.log
+id_rsa
+id_ed25519

@@ -151,7 +151,8 @@ def correct_attack_tree(
     for attack_directory in sorted(
         path for path in attack_root.iterdir() if path.is_dir()
     ):
-        should_correct = attack_directory.name in GEOMETRIC_ATTACKS
+        if attack_directory.name not in GEOMETRIC_ATTACKS:
+            continue
         destination = output_root / attack_directory.name
         destination.mkdir(parents=True, exist_ok=True)
         for source in tqdm(
@@ -160,20 +161,14 @@ def correct_attack_tree(
             leave=False,
         ):
             output = destination / source.name
-            if output.is_file() and not overwrite:
-                continue
-            if should_correct:
+            if overwrite or not output.is_file():
                 tensor = image_to_tensor(source, runtime.device)
                 tensor_to_image(runtime.correct(tensor)).save(output)
-                policy = "correct"
-            else:
-                shutil.copy2(source, output)
-                policy = "passthrough"
             records.append(
                 {
                     "attack": attack_directory.name,
-                    "attack_is_geometric": int(should_correct),
-                    "correction_policy": policy,
+                    "attack_is_geometric": 1,
+                    "correction_policy": "correct",
                     "input_path": (
                         Path(attack_directory.name) / source.name
                     ).as_posix(),
@@ -182,8 +177,5 @@ def correct_attack_tree(
                     ).as_posix(),
                 }
             )
-    shutil.copy2(
-        attack_root / "attack_log.json", output_root / "attack_log.json"
-    )
     write_jsonl(record_path, records)
     return output_root

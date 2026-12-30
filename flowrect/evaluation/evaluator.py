@@ -1,3 +1,4 @@
+import csv
 import json
 import shutil
 from pathlib import Path
@@ -5,20 +6,35 @@ from pathlib import Path
 from PIL import Image
 from tqdm import tqdm
 
+from .cache import (
+    GENERATION_PENDING, adapter_settings, check_cache, dataset_digest, evaluation_outputs,
+    file_digest, fingerprint, read_cache,
+)
 from .flowrect_runtime import (
+    GEOMETRIC_ATTACKS,
     FlowRectRuntime,
     anchor_directory,
     correct_attack_tree,
 )
 from .io_utils import (
     attack_image_path,
+    dataset_name,
     read_jsonl,
+    report_error,
+    validated_sample_ids,
     write_csv,
     write_json,
     write_jsonl,
 )
 from .metrics import summarize_gs, summarize_t2smark
 from .single_attacks import run_single_attacks
+
+
+def _check_cached_decode(folder):
+    # Verify that all cached samples were decoded successfully.
+    with (folder / "decode_results.csv").open(encoding="utf-8-sig", newline="") as handle:
+        if any(row.get("error") for row in csv.DictReader(handle)):
+            raise ValueError("Cached evaluation contains failed decodes. Rerun with --overwrite.")
 
 
 def decode_attack_tree(
@@ -28,10 +44,12 @@ def decode_attack_tree(
     adapter,
     target_fpr=1e-6,
     overwrite=False,
+    corrected_root=None,
 ):
     attacked_root, output_root = Path(attacked_root), Path(output_root)
     summary_path = output_root / "decode_summary.csv"
     if summary_path.is_file() and not overwrite:
+        _check_cached_decode(output_root)
         return summary_path
     if overwrite and output_root.exists():
         shutil.rmtree(output_root)
@@ -39,16 +57,23 @@ def decode_attack_tree(
     attack_log = json.loads(
         (attacked_root / "attack_log.json").read_text(encoding="utf-8")
     )
+    if attack_log.get("failed"):
+        raise RuntimeError("Attack generation failed. Check attack_log.json and rerun with --overwrite.")
     attack_names = list(attack_log["job_labels"])
     rows = []
     for attack_name in tqdm(attack_names, desc=f"{adapter.method} decode"):
+        source_root = (
+            Path(corrected_root)
+            if corrected_root is not None and attack_name in GEOMETRIC_ATTACKS
+            else attacked_root
+        )
         for payload in payload_records:
             sample_id = str(payload["sample_id"])
             image_path = attack_image_path(
-                attacked_root, attack_name, sample_id
+                source_root, attack_name, sample_id
             )
             if image_path is None:
-                continue
+                raise FileNotFoundError(f"Missing {source_root.name}/{attack_name}/{sample_id}")
             try:
                 decoded = adapter.decode(
                     Image.open(image_path).convert("RGB"), payload
@@ -62,7 +87,7 @@ def decode_attack_tree(
                     "norm1_no_w": "",
                     "norm1_w": "",
                 }
-                error = str(exception)
+                error = report_error(exception)
             rows.append(
                 {
                     "method": adapter.method,
@@ -79,15 +104,21 @@ def decode_attack_tree(
                     "norm1_no_w": decoded.get("norm1_no_w", ""),
                     "norm1_w": decoded.get("norm1_w", ""),
                     "image_path": (
-                        image_path.relative_to(attacked_root).as_posix()
+                        image_path.relative_to(attacked_root.parent).as_posix()
                     ),
                     "error": error,
                 }
             )
-    summarize = summarize_gs if adapter.method == "GS" else summarize_t2smark
-    summaries = summarize(rows, target_fpr=target_fpr)
     write_csv(output_root / "decode_results.csv", rows)
     write_jsonl(output_root / "decode_results.jsonl", rows)
+    failures = sum(bool(row["error"]) for row in rows)
+    if failures:
+        raise RuntimeError(
+            f"{failures} of {len(rows)} decodes failed. Check decode_results.csv "
+            "and rerun evaluation with --overwrite."
+        )
+    summarize = summarize_gs if adapter.method == "GS" else summarize_t2smark
+    summaries = summarize(rows, target_fpr=target_fpr)
     write_csv(summary_path, summaries)
     write_json(
         output_root / "decode_summary.json",
@@ -120,17 +151,58 @@ def run_evaluation(
 ):
     dataset_root, output_root = Path(dataset_root), Path(output_root)
     image_root = Path(image_root) if image_root is not None else output_root
+    manifest = dataset_root / "generation_manifest.json"
+    if (dataset_root / GENERATION_PENDING).exists():
+        raise ValueError("Incomplete dataset. Rerun generation with --overwrite before evaluation.")
+    metadata = {}
+    if manifest.is_file():
+        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+        if metadata.get("backbone", "sd21") != adapter.backbone:
+            raise ValueError(f"Dataset {dataset_root} does not match --sd {adapter.backbone}")
     payload_records = read_jsonl(dataset_root / "payloads.jsonl")
+    validated_sample_ids(payload_records)
     required = "gs_key" if adapter.method == "GS" else "master_key"
     if not payload_records or any(required not in row for row in payload_records):
         raise ValueError(f"Expected a {adapter.method} dataset at {dataset_root}")
     watermarked_root = dataset_root / "watermarked"
     if not watermarked_root.is_dir():
         raise FileNotFoundError(watermarked_root)
+    digest = dataset_digest(dataset_root)
+    if (metadata.get("method", adapter.method) != adapter.method
+            or metadata.get("num_samples", len(payload_records)) != len(payload_records)
+            or ("cache" in metadata and metadata["cache"].get("outputs") != digest)
+            or (dataset_root / GENERATION_PENDING).exists()):
+        raise ValueError("Dataset differs from its manifest. Rerun generation with --overwrite.")
+    name = dataset_name(adapter.backbone, adapter.method)
     selected = tuple(method.strip() for method in methods)
+    if "flowrect" in selected and checkpoint_path is None:
+        raise ValueError("--checkpoint is required when evaluating flowrect")
 
-    if "direct" in selected:
-        root = output_root / adapter.method
+    # Check both report and image directories before any stage can reuse files.
+    run_manifest = output_root / f"{name}_evaluation_manifest.json"
+    cache = read_cache(run_manifest).get("cache", {})
+    if not isinstance(cache, dict):
+        cache = {}
+    common = [
+        adapter_settings(adapter), digest,
+        file_digest(attack_config), seed, target_fpr,
+    ]
+    pending = {}
+    for method in selected:
+        flowrect = method == "flowrect"
+        folder = name if flowrect else f"{name}_direct"
+        images, reports = image_root / folder, output_root / folder
+        weights = file_digest(checkpoint_path) if flowrect else None
+        inputs = fingerprint([common, method, weights])
+        outputs = evaluation_outputs(images, reports, flowrect) if not overwrite else None
+        if outputs is not None:
+            check_cache(method, cache.get(method), inputs, outputs)
+            _check_cached_decode(reports / ("decode_after_correction" if flowrect else "decode"))
+        else:
+            pending[method] = (images, reports, inputs)
+
+    if "direct" in pending:
+        root = output_root / f"{name}_direct"
         attacks = image_root / root.name / "attacks"
         run_single_attacks(
             watermarked_root,
@@ -149,12 +221,8 @@ def run_evaluation(
             overwrite,
         )
 
-    if "flowrect" in selected:
-        if checkpoint_path is None:
-            raise ValueError(
-                "--checkpoint is required when evaluating flowrect"
-            )
-        root = output_root / f"{adapter.method}_plus_FlowRect"
+    if "flowrect" in pending:
+        root = output_root / name
         runtime = FlowRectRuntime(checkpoint_path, device=device)
         anchored = anchor_directory(
             watermarked_root,
@@ -179,18 +247,26 @@ def run_evaluation(
             overwrite=overwrite,
         )
         decode_attack_tree(
-            corrected,
+            attacks,
             root / "decode_after_correction",
             payload_records,
             adapter,
             target_fpr,
             overwrite,
+            corrected_root=corrected,
         )
 
+    for method, (images, reports, inputs) in pending.items():
+        cache[method] = {
+            "inputs": inputs,
+            "outputs": evaluation_outputs(images, reports, method == "flowrect"),
+        }
     write_json(
-        output_root / ("gs_evaluation_manifest.json" if adapter.method == "GS" else "evaluation_manifest.json"),
+        run_manifest,
         {
+            "cache": cache,
             "methods": list(selected),
+            "backbone": adapter.backbone,
             "num_samples": len(payload_records),
             "seed": int(seed),
             "target_fpr": float(target_fpr),

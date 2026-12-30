@@ -13,7 +13,7 @@ import yaml
 from PIL import Image, ImageFilter, ImageOps
 from tqdm import tqdm
 
-from .io_utils import tensor_to_image, write_json
+from .io_utils import report_error, tensor_to_image, write_json
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 
@@ -482,7 +482,7 @@ def run_single_attacks(
                     {
                         "file": source.name,
                         "attack": attack_name,
-                        "error": str(error),
+                        "error": report_error(error),
                     }
                 )
     manifest = {

@@ -6,11 +6,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from watermarks.generation import generate, parse_args
-from watermarks.gaussian_shading import GaussianShadingAdapter
 
 
 def main():
-    generate(parse_args("Gaussian Shading", "gs"), GaussianShadingAdapter)
+    generate(parse_args("Gaussian Shading", "gs"))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Differentiable attacks and the unchanged two-stage training curriculum."""
+"""Differentiable attacks and two-stage training curriculum."""
 
 import math
 import random
@@ -92,21 +92,6 @@ def photometric_attack(image, noise_std=0.008):
             torch.rand(output.shape[0], 1, 1, 1, device=output.device) - 0.5
         ) * 0.04
         output = torch.clamp(output * scale + bias, 0.0, 1.0)
-    if random.random() < 0.35:
-        height, width = output.shape[-2:]
-        ratio = random.choice([0.5, 0.625, 0.75])
-        downsampled = F.interpolate(
-            output,
-            size=(max(8, int(height * ratio)), max(8, int(width * ratio))),
-            mode="bilinear",
-            align_corners=False,
-        )
-        output = F.interpolate(
-            downsampled,
-            size=(height, width),
-            mode="bilinear",
-            align_corners=False,
-        )
     return output
 
 

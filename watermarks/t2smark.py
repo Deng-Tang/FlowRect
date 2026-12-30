@@ -11,7 +11,7 @@ import torch
 from scipy.stats import norm
 
 from flowrect.evaluation.metrics import bit_accuracy
-from .sd21 import DEFAULT_SD21_MODEL, SD21Adapter, backward_ddim, generate_dataset
+from .sd21 import SD21Adapter
 
 
 class T2SCode:
@@ -84,30 +84,10 @@ class T2SCode:
         return decoded
 
 
-class T2SMarkAdapter(SD21Adapter):
-    method = "T2SMark"
-
-    def __init__(
-        self,
-        model_id,
-        device="cuda",
-        image_size=512,
-        generation_steps=40,
-        inversion_steps=40,
-        guidance_scale=4.0,
-        key_bits=16,
-        tau=0.674,
-        local_files_only=False,
-    ):
-        super().__init__(model_id, device, image_size, generation_steps,
-                         inversion_steps, guidance_scale, local_files_only)
-        self.key_bits = int(key_bits)
-        self.tau = float(tau)
-        self.key_channel = 0
-        self.message_channels = [1, 2, 3]
-
-    def generation_settings(self):
-        return {"key_bits": self.key_bits, "tau": self.tau}
+class T2SCodec:
+    latent_channels = 4
+    key_channels = [0]
+    message_channels = [1, 2, 3]
 
     def seed(self, seed):
         torch.manual_seed(seed)
@@ -116,12 +96,12 @@ class T2SMarkAdapter(SD21Adapter):
 
     def _key_code(self):
         return T2SCode(
-            self.key_bits, self.tau, (1, 64, 64), self.device
+            self.key_bits, self.tau, (len(self.key_channels), 64, 64), self.device
         )
 
     def _message_code(self):
         return T2SCode(
-            self.payload_bits, self.tau, (3, 64, 64), self.device
+            self.payload_bits, self.tau, (len(self.message_channels), 64, 64), self.device
         )
 
     @torch.inference_mode()
@@ -141,9 +121,9 @@ class T2SMarkAdapter(SD21Adapter):
             [int(value) for value in payload_bits], device=self.device
         )
         initial_latents = torch.zeros(
-            1, 4, 64, 64, device=self.device
+            1, self.latent_channels, 64, 64, device=self.device
         )
-        initial_latents[:, self.key_channel] = self._key_code().encode(
+        initial_latents[:, self.key_channels] = self._key_code().encode(
             session_key, master_key
         )
         initial_latents[:, self.message_channels] = (
@@ -181,7 +161,7 @@ class T2SMarkAdapter(SD21Adapter):
             device=self.device,
         )
         reversed_latents = self.invert(image)
-        reversed_key_channel = reversed_latents[0, self.key_channel]
+        reversed_key_channel = reversed_latents[0, self.key_channels]
         reversed_message_channel = reversed_latents[
             0, self.message_channels
         ]
@@ -209,3 +189,27 @@ class T2SMarkAdapter(SD21Adapter):
             "norm1_no_w": float(norm1_no_w),
             "norm1_w": float(norm1_w),
         }
+
+
+class T2SMarkAdapter(T2SCodec, SD21Adapter):
+    method = "T2SMark"
+
+    def __init__(
+        self,
+        model_id,
+        device="cuda",
+        image_size=512,
+        generation_steps=40,
+        inversion_steps=40,
+        guidance_scale=4.0,
+        key_bits=16,
+        tau=0.674,
+        local_files_only=False,
+    ):
+        super().__init__(model_id, device, image_size, generation_steps,
+                         inversion_steps, guidance_scale, local_files_only)
+        self.key_bits = int(key_bits)
+        self.tau = float(tau)
+
+    def generation_settings(self):
+        return {"key_bits": self.key_bits, "tau": self.tau}

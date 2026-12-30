@@ -51,7 +51,7 @@ class Up(nn.Module):
 
 
 class ContentAdaptiveEncoder(nn.Module):
-    """Four-stage residual encoder used without the optional gate/Sobel terms."""
+    """Four-stage residual encoder for geometric anchor injection."""
 
     def __init__(self, alpha: float = 0.018, base: int = 32):
         super().__init__()
@@ -92,7 +92,7 @@ class ContentAdaptiveEncoder(nn.Module):
 
 
 class CoarseToFineFlowDecoder(nn.Module):
-    """Five-head, coarse-to-fine dense displacement decoder."""
+    """Multi-scale dense displacement decoder with five prediction heads."""
 
     def __init__(self, base: int = 32, max_flow: float = 0.20):
         super().__init__()

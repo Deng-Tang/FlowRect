@@ -1,10 +1,5 @@
-# Single-attack reports
+# FlowRect evaluation reports
 
-After [generating the images](../images/README.md), run the corresponding command from the repository root.
+[Run the evaluation](../../README.md#generate-and-evaluate-with-flowrect) and open `SD21_gs/`, `SD21_t2smark/`, `SD35_gs/` or `SD35_t2smark/`.
 
-```bash
-python scripts/evaluate_single_attacks.py
-python scripts/evaluate_single_attacks.py --watermark gs
-```
-
-Find each method under `evaluation/reports/single/`. Open `decode_summary.csv` in `decode/` or `decode_after_correction/` for per-attack BitAcc and TPR.
+Under `decode_after_correction/`, see `decode_summary.csv` for per-attack BitAcc and TPR and `decode_results.csv` for per-image scores.

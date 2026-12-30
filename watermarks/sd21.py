@@ -6,12 +6,9 @@ from pathlib import Path
 import numpy as np
 import torch
 from diffusers import StableDiffusionPipeline
-from tqdm import tqdm
-
-from flowrect.evaluation.io_utils import read_jsonl, write_json, write_jsonl
 
 
-LOCAL_SD21 = Path(__file__).resolve().parents[1] / "models" / "sd21"
+LOCAL_SD21 = Path("sd_models") / "sd21"
 DEFAULT_SD21_MODEL = (
     str(LOCAL_SD21) if (LOCAL_SD21 / "model_index.json").is_file()
     else "Manojb/stable-diffusion-2-1-base"
@@ -34,6 +31,7 @@ def backward_ddim(current, alpha_current, alpha_next, predicted_noise):
 
 
 class SD21Adapter:
+    backbone = "sd21"
     payload_bits = 64
 
     def __init__(
@@ -46,6 +44,7 @@ class SD21Adapter:
         guidance_scale=4.0,
         local_files_only=False,
     ):
+        self.model_id = model_id
         self.device = torch.device(device)
         if self.device.type != "cuda":
             raise RuntimeError("The released SD2.1 evaluation requires CUDA.")
@@ -55,6 +54,7 @@ class SD21Adapter:
         self.guidance_scale = float(guidance_scale)
         base_pipe = StableDiffusionPipeline.from_pretrained(
             model_id,
+            cache_dir="./sd_models/sd21/cache",
             torch_dtype=torch.float16,
             safety_checker=None,
             requires_safety_checker=False,
@@ -130,65 +130,3 @@ class SD21Adapter:
                 latents, alpha_current, alpha_next, predicted_noise
             )
         return latents
-
-
-def _random_payload(base_seed, sample_index):
-    generator = torch.Generator(device="cpu")
-    generator.manual_seed(int(base_seed) + int(sample_index))
-    values = torch.randint(0, 2, (64,), generator=generator)
-    return "".join(str(int(value)) for value in values.tolist())
-
-
-def generate_dataset(
-    prompts_path,
-    output_root,
-    adapter,
-    seed=404,
-    limit=0,
-    overwrite=False,
-):
-    output_root = Path(output_root)
-    image_root = output_root / "watermarked"
-    payload_path = output_root / "payloads.jsonl"
-    if payload_path.is_file() and not overwrite:
-        return read_jsonl(payload_path)
-    image_root.mkdir(parents=True, exist_ok=True)
-    prompts = read_jsonl(prompts_path)
-    if limit > 0:
-        prompts = prompts[:limit]
-    records = []
-    for position, record in enumerate(tqdm(prompts, desc=f"{adapter.method} generate")):
-        sample_index = int(record.get("sample_index", position))
-        sample_id = str(record.get("sample_id", f"{sample_index:05d}"))
-        payload_bits = str(
-            record.get("payload", _random_payload(seed, sample_index))
-        )
-        image, payload = adapter.generate(
-            str(record["prompt"]),
-            int(seed) + sample_index,
-            payload_bits,
-        )
-        relative_image_path = Path("watermarked") / f"{sample_id}.png"
-        image.save(output_root / relative_image_path)
-        records.append(
-            {
-                "sample_id": sample_id,
-                "sample_index": sample_index,
-                "prompt": str(record["prompt"]),
-                "watermarked_path": relative_image_path.as_posix(),
-                **payload,
-            }
-        )
-    write_jsonl(payload_path, records)
-    write_json(
-        output_root / "generation_manifest.json",
-        {
-            "method": adapter.method,
-            "payload_bits": 64,
-            **adapter.generation_settings(),
-            "seed": int(seed),
-            "num_samples": len(records),
-            "paths_are_relative": True,
-        },
-    )
-    return records
